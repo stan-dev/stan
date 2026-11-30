@@ -4,6 +4,7 @@
 #include <stan/math/prim/fun/Eigen.hpp>
 #include <stan/math/prim/meta.hpp>
 #include <tbb/concurrent_queue.h>
+#include <atomic>
 #include <condition_variable>
 #include <functional>
 #include <string>
@@ -59,7 +60,7 @@ struct concurrent_writer {
   // Threshold where the writing threads will wait for the queues to empty
   std::size_t wait_threshold{max_capacity - max_threads - 1};
   // Flag to stop the writing thread once all queues are empty
-  bool continue_writing_{true};
+  std::atomic<bool> continue_writing_{true};
 
   /**
    * Constructs a concurrent writer from a writer.
