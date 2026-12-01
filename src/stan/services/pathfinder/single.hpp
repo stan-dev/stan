@@ -674,10 +674,37 @@ inline auto pathfinder_lbfgs_single(
     diagnostic_writer.write("grads", prev_grads);
     diagnostic_writer.end_record();
   }
-  auto constrain_fun = [&model](auto&& rng, auto&& unconstrained_draws,
-                                auto&& constrained_draws) {
-    model.write_array(rng, unconstrained_draws, constrained_draws);
-    return constrained_draws;
+  /*
+   * Writes the constrained values of one draw. A std::domain_error (a reject
+   * in generated quantities or a failed transformed parameter check) is
+   * logged and the draw is kept, as gq_writer and mcmc_writer do. The Eigen
+   * write_array overload fills its output with NaN before it starts, so the
+   * values it did not reach stay NaN. Returns false if write_array failed.
+   */
+  auto constrain_fun
+      = [&model, &logger, &path_num](auto&& rng, auto&& unconstrained_draws,
+                                     auto&& constrained_draws) -> bool {
+    std::stringstream msg;
+    try {
+      model.write_array(rng, unconstrained_draws, constrained_draws, true, true,
+                        &msg);
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+      return true;
+    } catch (const std::domain_error& e) {
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+      logger.info(path_num + e.what());
+      return false;
+    } catch (const std::exception& e) {
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+      logger.info(path_num + e.what());
+      throw;
+    }
   };
   auto lp_fun = [&model](auto&& u, auto&& streamer) {
     return model.template log_prob<false, true>(u, &streamer);
@@ -896,83 +923,48 @@ inline auto pathfinder_lbfgs_single(
     Eigen::Matrix<double, 1, Eigen::Dynamic> constrained_draws_vec(
         names.size());
     constrained_draws_vec(2) = stride_id;
-    Eigen::Array<double, Eigen::Dynamic, 1> lp_ratio;
     auto&& elbo_draws = elbo_best.repeat_draws;
-    auto&& elbo_lp_ratio = elbo_best.lp_ratio;
     auto&& elbo_lp_mat = elbo_best.lp_mat;
-    const int remaining_draws = num_draws - elbo_lp_ratio.rows();
+    const int remaining_draws = num_draws - elbo_draws.cols();
     const Eigen::Index num_unconstrained_params = names.size() - 3;
+    Eigen::VectorXd unconstrained_col;
+    Eigen::VectorXd approx_samples_constrained_col;
+    std::size_t num_failed_draws = 0;
+    auto write_row = [&](const auto& lp_row, const auto& unconstrained_draw) {
+      constrained_draws_vec.head(2) = lp_row;
+      unconstrained_col = unconstrained_draw;
+      if (!constrain_fun(rng, unconstrained_col,
+                         approx_samples_constrained_col)) {
+        ++num_failed_draws;
+      }
+      constrained_draws_vec.tail(num_unconstrained_params)
+          = approx_samples_constrained_col.transpose();
+      parameter_writer(constrained_draws_vec);
+    };
     if (likely(remaining_draws > 0)) {
-      try {
-        internal::elbo_est_t est_draws = internal::est_approx_draws<false>(
-            lp_fun, rng, taylor_approx_best, remaining_draws,
-            taylor_approx_best.alpha, path_num, logger, calculate_lp);
-        num_evals += est_draws.fn_calls;
-        auto&& new_lp_ratio = est_draws.lp_ratio;
-        auto&& lp_draws = est_draws.lp_mat;
-        auto&& new_draws = est_draws.repeat_draws;
-        lp_ratio = Eigen::Array<double, Eigen::Dynamic, 1>(
-            elbo_lp_ratio.size() + new_lp_ratio.size());
-        lp_ratio.head(elbo_lp_ratio.size()) = elbo_lp_ratio.array();
-        lp_ratio.tail(new_lp_ratio.size()) = new_lp_ratio.array();
-        const auto total_size = elbo_draws.cols() + new_draws.cols();
-        Eigen::VectorXd unconstrained_col;
-        Eigen::VectorXd approx_samples_constrained_col;
-        for (Eigen::Index i = 0; i < elbo_draws.cols(); ++i) {
-          constrained_draws_vec.head(2) = elbo_lp_mat.row(i);
-          unconstrained_col = elbo_draws.col(i);
-          constrained_draws_vec.tail(num_unconstrained_params).transpose()
-              = constrain_fun(rng, unconstrained_col,
-                              approx_samples_constrained_col)
-                    .matrix();
-          parameter_writer(constrained_draws_vec);
-        }
-        for (Eigen::Index i = elbo_draws.cols(), j = 0; i < total_size;
-             ++i, ++j) {
-          constrained_draws_vec.head(2) = lp_draws.row(j);
-          unconstrained_col = new_draws.col(j);
-          constrained_draws_vec.tail(num_unconstrained_params)
-              = constrain_fun(rng, unconstrained_col,
-                              approx_samples_constrained_col)
-                    .matrix();
-          parameter_writer(constrained_draws_vec);
-        }
-      } catch (const std::domain_error& e) {
-        std::string err_msg = e.what();
-        logger.warn(path_num
-                    + "Final sampling approximation failed with error: "
-                    + err_msg);
-        logger.info(
-            path_num
-            + "Returning the approximate samples used for ELBO calculation: "
-            + err_msg);
-        Eigen::VectorXd approx_samples_constrained_col;
-        Eigen::VectorXd unconstrained_col;
-        for (Eigen::Index i = 0; i < elbo_draws.cols(); ++i) {
-          constrained_draws_vec.head(2) = elbo_lp_mat.row(i);
-          unconstrained_col = elbo_draws.col(i);
-          constrained_draws_vec.tail(num_unconstrained_params)
-              = constrain_fun(rng, unconstrained_col,
-                              approx_samples_constrained_col)
-                    .matrix();
-          parameter_writer(constrained_draws_vec);
-        }
-        lp_ratio = std::move(elbo_best.lp_ratio);
+      // Draw the extra samples before writing any row. This keeps the rng
+      // call order the same as before, so seeded output does not change.
+      internal::elbo_est_t est_draws = internal::est_approx_draws<false>(
+          lp_fun, rng, taylor_approx_best, remaining_draws,
+          taylor_approx_best.alpha, path_num, logger, calculate_lp);
+      num_evals += est_draws.fn_calls;
+      for (Eigen::Index i = 0; i < elbo_draws.cols(); ++i) {
+        write_row(elbo_lp_mat.row(i), elbo_draws.col(i));
+      }
+      for (Eigen::Index i = 0; i < est_draws.repeat_draws.cols(); ++i) {
+        write_row(est_draws.lp_mat.row(i), est_draws.repeat_draws.col(i));
       }
     } else {
       // output only first num_draws from what we computed for ELBO
-      Eigen::VectorXd approx_samples_constrained_col;
-      Eigen::VectorXd unconstrained_col;
       for (Eigen::Index i = 0; i < num_draws; ++i) {
-        constrained_draws_vec.head(2) = elbo_lp_mat.row(i);
-        unconstrained_col = elbo_draws.col(i);
-        constrained_draws_vec.tail(num_unconstrained_params)
-            = constrain_fun(rng, unconstrained_col,
-                            approx_samples_constrained_col)
-                  .matrix();
-        parameter_writer(constrained_draws_vec);
+        write_row(elbo_lp_mat.row(i), elbo_draws.col(i));
       }
-      lp_ratio = std::move(elbo_best.lp_ratio.head(num_draws));
+    }
+    if (unlikely(num_failed_draws > 0)) {
+      logger.warn(path_num + std::to_string(num_failed_draws) + " of "
+                  + std::to_string(num_draws)
+                  + " draws failed in generated quantities or transformed "
+                    "parameters. Values that could not be computed are NaN.");
     }
     const double pathfinder_delta_time = stan::services::util::duration_diff(
         start_pathfinder_time, std::chrono::steady_clock::now());

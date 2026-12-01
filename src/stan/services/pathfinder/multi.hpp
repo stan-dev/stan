@@ -18,6 +18,8 @@
 #include <tbb/concurrent_vector.h>
 #include <tbb/concurrent_queue.h>
 #include <boost/random/discrete_distribution.hpp>
+#include <atomic>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -258,10 +260,46 @@ inline int pathfinder_lbfgs_multi(
     }
     single_path_psis_idxs[path_num].second = i + 1;
   }
-  auto constrain_fun = [](auto&& constrained_draws, auto&& unconstrained_draws,
-                          auto&& model, auto&& rng) {
-    model.write_array(rng, unconstrained_draws, constrained_draws);
-    return constrained_draws;
+  std::atomic<std::size_t> num_failed_draws{0};
+  /*
+   * Writes the constrained values of one draw. A std::domain_error (a reject
+   * in generated quantities or a failed transformed parameter check) is
+   * logged and the draw is kept, as gq_writer and mcmc_writer do. The Eigen
+   * write_array overload fills its output with NaN before it starts, so the
+   * values it did not reach stay NaN.
+   */
+  auto constrain_fun = [&logger, &num_failed_draws](
+                           auto&& constrained_draws, auto&& unconstrained_draws,
+                           auto&& model, auto&& rng, std::size_t path_id) {
+    std::stringstream msg;
+    const auto path_msg
+        = [path_id]() { return "Path [" + std::to_string(path_id) + "] :"; };
+    try {
+      model.write_array(rng, unconstrained_draws, constrained_draws, true, true,
+                        &msg);
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+    } catch (const std::domain_error& e) {
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+      logger.info(path_msg() + e.what());
+      ++num_failed_draws;
+    } catch (const std::exception& e) {
+      if (msg.str().length() > 0) {
+        logger.info(msg);
+      }
+      logger.info(path_msg() + e.what());
+      throw;
+    }
+  };
+  auto warn_failed_draws = [&logger, &num_failed_draws]() {
+    if (unlikely(num_failed_draws.load() > 0)) {
+      logger.warn(std::to_string(num_failed_draws.load())
+                  + " draws failed in generated quantities or transformed "
+                    "parameters. Values that could not be computed are NaN.");
+    }
   };
   // If one is null, then all are null
   if (unlikely(single_path_parameter_writer[0].is_valid())) {
@@ -287,7 +325,7 @@ inline int pathfinder_lbfgs_multi(
             for (Eigen::Index j = 0; j < num_samples; ++j) {
               unconstrained_col = new_draws.col(j);
               constrain_fun(approx_samples_constrained_col, unconstrained_col,
-                            model, local_rng);
+                            model, local_rng, stride_id + path_num);
               sample_row.head(2) = lp_draws.row(j).matrix();
               sample_row(2) = stride_id + path_num;
               sample_row.tail(uc_param_size) = approx_samples_constrained_col;
@@ -308,6 +346,7 @@ inline int pathfinder_lbfgs_multi(
           }
         });
     safe_write.wait();
+    warn_failed_draws();
     double psis_delta_time = stan::services::util::duration_diff(
         start_psis_time, std::chrono::steady_clock::now());
     write_times<true, true>(parameter_writer, pathfinders_delta_time,
@@ -336,7 +375,8 @@ inline int pathfinder_lbfgs_multi(
             auto& new_draws = elbo_est.repeat_draws;
             unconstrained_col = new_draws.col(path_sample_idx);
             constrain_fun(approx_samples_constrained_col, unconstrained_col,
-                          model, rng_local);
+                          model, rng_local,
+                          stride_id + elbo_estimates[path_num].first);
             sample_row.head(2) = lp_draws.row(path_sample_idx).matrix();
             sample_row(2) = stride_id + elbo_estimates[path_num].first;
             sample_row.tail(uc_param_size) = approx_samples_constrained_col;
@@ -354,6 +394,7 @@ inline int pathfinder_lbfgs_multi(
         }
       });
   safe_write.wait();
+  warn_failed_draws();
   double psis_delta_time = stan::services::util::duration_diff(
       start_psis_time, std::chrono::steady_clock::now());
   write_times<true, true>(parameter_writer, pathfinders_delta_time,
