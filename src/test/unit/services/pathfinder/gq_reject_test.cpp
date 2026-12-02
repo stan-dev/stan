@@ -21,13 +21,18 @@ auto&& threadpool_init = stan::math::init_threadpool_tbb(1);
 
 /*
  * Tests for stan-dev/stan#3463. The model rejects in generated quantities
- * whenever x > threshold. A draw that fails there must still be written once,
- * with its parameter values and NaN for y, and no draw may be written twice.
+ * whenever x > threshold. A draw that fails there must be dropped and
+ * replaced with a new draw, no draw may be written twice, and Pathfinder must
+ * return an error when it cannot write any draw.
  */
 namespace {
 
 constexpr Eigen::Index x_col = 3;
 constexpr Eigen::Index y_col = 4;
+// About 16% of draws from a standard normal fail. Enough to hit both the ELBO
+// draws and the new draws, and few enough that every failed row is replaced
+// within the attempt limit.
+constexpr double some_fail = 1.0;
 
 stan::io::array_var_context scalar_context(const std::string& name,
                                            double value) {
@@ -38,30 +43,29 @@ stan::io::array_var_context scalar_context(const std::string& name,
 }
 
 /*
- * Checks every row: x is set, y is NaN when generated quantities rejected
- * (x > threshold) and equals x otherwise. Returns the number of rejected rows.
+ * Checks that every row is a draw whose generated quantities succeeded:
+ * x <= threshold and y == x. If expect_unique is true, also checks that no
+ * draw is written twice.
  */
-Eigen::Index check_rows(const Eigen::MatrixXd& draws, double threshold,
-                        bool expect_unique) {
+void check_rows(const Eigen::MatrixXd& draws, double threshold,
+                bool expect_unique) {
   std::set<double> seen_x;
-  Eigen::Index num_rejected = 0;
   for (Eigen::Index i = 0; i < draws.rows(); ++i) {
     const double x = draws(i, x_col);
     const double y = draws(i, y_col);
     EXPECT_FALSE(std::isnan(x)) << "row " << i;
-    if (x > threshold) {
-      ++num_rejected;
-      EXPECT_TRUE(std::isnan(y)) << "row " << i << " x = " << x;
-    } else {
-      EXPECT_EQ(y, x) << "row " << i;
-    }
+    EXPECT_LE(x, threshold) << "row " << i << " is a failed draw";
+    EXPECT_EQ(y, x) << "row " << i;
     seen_x.insert(x);
   }
   if (expect_unique) {
     EXPECT_EQ(static_cast<Eigen::Index>(seen_x.size()), draws.rows())
         << "duplicate draws were written";
   }
-  return num_rejected;
+}
+
+bool contains(const std::string& log, const std::string& msg) {
+  return log.find(msg) != std::string::npos;
 }
 
 }  // namespace
@@ -139,51 +143,57 @@ class ServicesPathfinderGQReject : public testing::Test {
   static constexpr int num_multi_draws = 200;
 };
 
-// The case from the issue: the ELBO draws are written first and then the
-// extra draws. Before the fix, the first failure in the extra draws rewrote
-// the ELBO draws, giving 25 duplicated rows.
+// The settings from the issue: 25 ELBO draws are written first, then 25 new
+// draws. Failures hit both the ELBO draws and the new draws. Before the fix,
+// a failure in the ELBO draws left the function as an uncaught exception.
 TEST_F(ServicesPathfinderGQReject, single_some_fail_more_draws_than_elbo) {
   constexpr int num_elbo_draws = 25;
   constexpr int num_draws = 50;
-  ASSERT_EQ(run_single(0.0, num_elbo_draws, num_draws), 0) << log();
+  ASSERT_EQ(run_single(some_fail, num_elbo_draws, num_draws), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_draws);
-  const Eigen::Index num_rejected = check_rows(draws, 0.0, true);
-  // Failures must hit both the reused ELBO draws and the extra draws.
-  EXPECT_GT(check_rows(draws.topRows(num_elbo_draws), 0.0, true), 0);
-  EXPECT_GT(check_rows(draws.bottomRows(num_draws - num_elbo_draws), 0.0, true),
-            0);
-  EXPECT_NE(log().find(std::to_string(num_rejected) + " of "
-                       + std::to_string(num_draws) + " draws failed"),
-            std::string::npos)
-      << log();
-  EXPECT_EQ(log().find("Returning the approximate samples"), std::string::npos);
+  EXPECT_EQ(draws.rows(), num_draws);
+  check_rows(draws, some_fail, true);
+  EXPECT_TRUE(contains(log(), "They were replaced with new draws")) << log();
+  EXPECT_FALSE(contains(log(), "Returning the approximate samples")) << log();
 }
 
-// num_draws <= num_elbo_draws writes only ELBO draws. This branch had no
-// exception handling before the fix.
+// num_draws <= num_elbo_draws writes only ELBO draws. A failed ELBO draw is
+// replaced by the next unused ELBO draw.
 TEST_F(ServicesPathfinderGQReject, single_some_fail_fewer_draws_than_elbo) {
   constexpr int num_elbo_draws = 50;
   constexpr int num_draws = 25;
-  ASSERT_EQ(run_single(0.0, num_elbo_draws, num_draws), 0) << log();
+  ASSERT_EQ(run_single(some_fail, num_elbo_draws, num_draws), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_draws);
-  const Eigen::Index num_rejected = check_rows(draws, 0.0, true);
-  EXPECT_GT(num_rejected, 0);
-  EXPECT_NE(log().find(std::to_string(num_rejected) + " of "
-                       + std::to_string(num_draws) + " draws failed"),
-            std::string::npos)
+  EXPECT_EQ(draws.rows(), num_draws);
+  check_rows(draws, some_fail, true);
+  EXPECT_TRUE(contains(log(), "were replaced")) << log();
+}
+
+// Most draws fail, so some rows cannot be replaced within the attempt limit.
+// Pathfinder writes the draws that succeeded and returns OK.
+TEST_F(ServicesPathfinderGQReject, single_some_rows_not_replaced) {
+  constexpr int num_elbo_draws = 100;
+  constexpr int num_draws = 200;
+  constexpr double threshold = -1.5;
+  ASSERT_EQ(run_single(threshold, num_elbo_draws, num_draws), 0) << log();
+  Eigen::MatrixXd draws = parameter.get_eigen_state_values();
+  EXPECT_GT(draws.rows(), 0);
+  EXPECT_LT(draws.rows(), num_draws);
+  check_rows(draws, threshold, true);
+  EXPECT_TRUE(contains(log(), "Only " + std::to_string(draws.rows()) + " of "
+                                  + std::to_string(num_draws)
+                                  + " draws were written"))
       << log();
 }
 
+// Every ELBO draw fails, so Pathfinder returns an error and writes nothing.
 TEST_F(ServicesPathfinderGQReject, single_all_fail) {
   constexpr int num_elbo_draws = 25;
   constexpr int num_draws = 50;
-  ASSERT_EQ(run_single(-1e300, num_elbo_draws, num_draws), 0) << log();
-  Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_draws);
-  EXPECT_EQ(check_rows(draws, -1e300, true), num_draws);
-  EXPECT_NE(log().find("50 of 50 draws failed"), std::string::npos) << log();
+  EXPECT_NE(run_single(-1e300, num_elbo_draws, num_draws), 0) << log();
+  EXPECT_EQ(parameter.eigen_states_.size(), 0);
+  EXPECT_TRUE(contains(log(), "All 25 draws used to estimate the ELBO failed"))
+      << log();
 }
 
 TEST_F(ServicesPathfinderGQReject, single_none_fail) {
@@ -191,47 +201,78 @@ TEST_F(ServicesPathfinderGQReject, single_none_fail) {
   constexpr int num_draws = 50;
   ASSERT_EQ(run_single(1e300, num_elbo_draws, num_draws), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_draws);
-  EXPECT_EQ(check_rows(draws, 1e300, true), 0);
-  EXPECT_EQ(log().find("draws failed"), std::string::npos) << log();
+  EXPECT_EQ(draws.rows(), num_draws);
+  check_rows(draws, 1e300, true);
+  EXPECT_FALSE(contains(log(), "failed for")) << log();
 }
 
-// PSIS resampling with only the multi-path writer. Resampled output repeats
-// draws by design, so only the row contents are checked.
+// PSIS resampling with only the multi-path writer. Failed rows are replaced
+// by new PSIS draws. Resampled output repeats draws by design, so uniqueness
+// is not checked.
 TEST_F(ServicesPathfinderGQReject, multi_psis_some_fail) {
   std::vector<stan::callbacks::writer> single_writers(num_paths);
-  ASSERT_EQ(run_multi(0.0, single_writers, true), 0) << log();
+  ASSERT_EQ(run_multi(some_fail, single_writers, true), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_multi_draws);
-  EXPECT_GT(check_rows(draws, 0.0, false), 0);
-  EXPECT_NE(log().find("draws failed in generated quantities"),
-            std::string::npos)
-      << log();
+  EXPECT_EQ(draws.rows(), num_multi_draws);
+  check_rows(draws, some_fail, false);
+  EXPECT_TRUE(contains(log(), "were replaced with new PSIS draws")) << log();
 }
 
-// PSIS resampling that also writes each single path's draws.
+// PSIS resampling that also writes each path's draws. Failed draws are left
+// out of each path's output.
 TEST_F(ServicesPathfinderGQReject, multi_psis_and_single_writers_some_fail) {
   std::vector<stan::test::in_memory_writer> single_writers(num_paths);
-  ASSERT_EQ(run_multi(0.0, single_writers, true), 0) << log();
+  ASSERT_EQ(run_multi(some_fail, single_writers, true), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_multi_draws);
-  check_rows(draws, 0.0, false);
+  EXPECT_EQ(draws.rows(), num_multi_draws);
+  check_rows(draws, some_fail, false);
   for (auto&& single_writer : single_writers) {
     Eigen::MatrixXd single_draws = single_writer.get_eigen_state_values();
-    ASSERT_EQ(single_draws.rows(), multi_num_draws);
-    EXPECT_GT(check_rows(single_draws, 0.0, true), 0);
+    EXPECT_GT(single_draws.rows(), 0);
+    EXPECT_LT(single_draws.rows(), multi_num_draws);
+    check_rows(single_draws, some_fail, true);
   }
-  EXPECT_NE(log().find("draws failed in generated quantities"),
-            std::string::npos)
+  EXPECT_TRUE(contains(log(), "were replaced with new PSIS draws")) << log();
+}
+
+// Most draws fail, so some PSIS rows cannot be replaced within the attempt
+// limit. Pathfinder writes the rows that succeeded and returns OK.
+TEST_F(ServicesPathfinderGQReject, multi_psis_some_rows_not_replaced) {
+  constexpr double threshold = -1.5;
+  std::vector<stan::callbacks::writer> single_writers(num_paths);
+  ASSERT_EQ(run_multi(threshold, single_writers, true), 0) << log();
+  Eigen::MatrixXd draws = parameter.get_eigen_state_values();
+  EXPECT_GT(draws.rows(), 0);
+  EXPECT_LT(draws.rows(), num_multi_draws);
+  check_rows(draws, threshold, false);
+  EXPECT_TRUE(contains(log(), "Only " + std::to_string(draws.rows()) + " of "
+                                  + std::to_string(num_multi_draws)
+                                  + " PSIS draws were written"))
       << log();
 }
 
 // Without resampling, each path runs the single-path writer.
 TEST_F(ServicesPathfinderGQReject, multi_no_psis_some_fail) {
   std::vector<stan::callbacks::writer> single_writers(num_paths);
-  ASSERT_EQ(run_multi(0.0, single_writers, false), 0) << log();
+  ASSERT_EQ(run_multi(some_fail, single_writers, false), 0) << log();
   Eigen::MatrixXd draws = parameter.get_eigen_state_values();
-  ASSERT_EQ(draws.rows(), num_paths * multi_num_draws);
-  EXPECT_GT(check_rows(draws, 0.0, true), 0);
-  EXPECT_NE(log().find("draws failed"), std::string::npos) << log();
+  EXPECT_EQ(draws.rows(), num_paths * multi_num_draws);
+  check_rows(draws, some_fail, true);
+  EXPECT_TRUE(contains(log(), "were replaced")) << log();
+}
+
+TEST_F(ServicesPathfinderGQReject, multi_psis_all_fail) {
+  std::vector<stan::callbacks::writer> single_writers(num_paths);
+  EXPECT_NE(run_multi(-1e300, single_writers, true), 0) << log();
+  EXPECT_EQ(parameter.eigen_states_.size(), 0);
+  EXPECT_TRUE(contains(log(), "All PSIS draws failed")) << log();
+}
+
+TEST_F(ServicesPathfinderGQReject, multi_no_psis_all_fail) {
+  std::vector<stan::callbacks::writer> single_writers(num_paths);
+  EXPECT_NE(run_multi(-1e300, single_writers, false), 0) << log();
+  EXPECT_EQ(parameter.eigen_states_.size(), 0);
+  EXPECT_TRUE(contains(log(), "draws used to estimate the ELBO failed"))
+      << log();
+  EXPECT_TRUE(contains(log(), "No pathfinders ran successfully")) << log();
 }
