@@ -19,7 +19,6 @@
 #include <tbb/concurrent_queue.h>
 #include <boost/random/discrete_distribution.hpp>
 #include <atomic>
-#include <sstream>
 #include <string>
 #include <vector>
 
@@ -261,39 +260,6 @@ inline int pathfinder_lbfgs_multi(
     single_path_psis_idxs[path_num].second = i + 1;
   }
   std::atomic<std::size_t> num_failed_draws{0};
-  /*
-   * Writes the constrained values of one draw. A std::domain_error (a reject
-   * in generated quantities or a failed transformed parameter check) is
-   * logged and the draw is kept, as gq_writer and mcmc_writer do. The Eigen
-   * write_array overload fills its output with NaN before it starts, so the
-   * values it did not reach stay NaN.
-   */
-  auto constrain_fun = [&logger, &num_failed_draws](
-                           auto&& constrained_draws, auto&& unconstrained_draws,
-                           auto&& model, auto&& rng, std::size_t path_id) {
-    std::stringstream msg;
-    const auto path_msg
-        = [path_id]() { return "Path [" + std::to_string(path_id) + "] :"; };
-    try {
-      model.write_array(rng, unconstrained_draws, constrained_draws, true, true,
-                        &msg);
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-    } catch (const std::domain_error& e) {
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-      logger.info(path_msg() + e.what());
-      ++num_failed_draws;
-    } catch (const std::exception& e) {
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-      logger.info(path_msg() + e.what());
-      throw;
-    }
-  };
   auto warn_failed_draws = [&logger, &num_failed_draws]() {
     if (unlikely(num_failed_draws.load() > 0)) {
       logger.warn(std::to_string(num_failed_draws.load())
@@ -324,8 +290,12 @@ inline int pathfinder_lbfgs_multi(
                 random_seed, stride_id + static_cast<std::size_t>(path_num));
             for (Eigen::Index j = 0; j < num_samples; ++j) {
               unconstrained_col = new_draws.col(j);
-              constrain_fun(approx_samples_constrained_col, unconstrained_col,
-                            model, local_rng, stride_id + path_num);
+              if (!internal::write_constrained_draw(
+                      model, local_rng, unconstrained_col,
+                      approx_samples_constrained_col, stride_id + path_num,
+                      logger)) {
+                ++num_failed_draws;
+              }
               sample_row.head(2) = lp_draws.row(j).matrix();
               sample_row(2) = stride_id + path_num;
               sample_row.tail(uc_param_size) = approx_samples_constrained_col;
@@ -374,9 +344,12 @@ inline int pathfinder_lbfgs_multi(
             auto& lp_draws = elbo_est.lp_mat;
             auto& new_draws = elbo_est.repeat_draws;
             unconstrained_col = new_draws.col(path_sample_idx);
-            constrain_fun(approx_samples_constrained_col, unconstrained_col,
-                          model, rng_local,
-                          stride_id + elbo_estimates[path_num].first);
+            if (!internal::write_constrained_draw(
+                    model, rng_local, unconstrained_col,
+                    approx_samples_constrained_col,
+                    stride_id + elbo_estimates[path_num].first, logger)) {
+              ++num_failed_draws;
+            }
             sample_row.head(2) = lp_draws.row(path_sample_idx).matrix();
             sample_row(2) = stride_id + elbo_estimates[path_num].first;
             sample_row.tail(uc_param_size) = approx_samples_constrained_col;

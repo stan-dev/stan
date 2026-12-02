@@ -16,6 +16,8 @@
 #include <tbb/parallel_for.h>
 #include <tbb/concurrent_queue.h>
 #include <tbb/task_group.h>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -548,6 +550,58 @@ inline void write_times(ParamWriter&& parameter_writer,
   parameter_writer();
 }
 
+/**
+ * Calculate the constrained values of one draw with `model.write_array`.
+ *
+ * A `std::domain_error`, from a reject in generated quantities or a failed
+ * transformed parameter check, is logged and the draw is kept, as
+ * `gq_writer` and `mcmc_writer` do. The Eigen `write_array` overload fills
+ * its output with NaN before it starts, so the values it did not reach stay
+ * NaN. Any other exception is logged and rethrown.
+ *
+ * @tparam Model Type of model
+ * @tparam RNG Type of random number generator
+ * @param model The model
+ * @param[in,out] rng Random number generator used by generated quantities
+ * @param unconstrained_draw The draw on the unconstrained scale
+ * @param[out] constrained_draw The parameters, transformed parameters, and
+ * generated quantities of the draw
+ * @param path_id The path number, used in log messages
+ * @param[in,out] logger Logger for messages
+ * @return `true` if `write_array` succeeded, `false` if it threw a
+ * `std::domain_error`
+ */
+template <typename Model, typename RNG>
+inline bool write_constrained_draw(Model& model, RNG& rng,
+                                   Eigen::VectorXd& unconstrained_draw,
+                                   Eigen::VectorXd& constrained_draw,
+                                   std::size_t path_id,
+                                   callbacks::logger& logger) {
+  std::stringstream msg;
+  const auto path_msg
+      = [path_id]() { return "Path [" + std::to_string(path_id) + "] :"; };
+  try {
+    model.write_array(rng, unconstrained_draw, constrained_draw, true, true,
+                      &msg);
+    if (msg.str().length() > 0) {
+      logger.info(msg);
+    }
+    return true;
+  } catch (const std::domain_error& e) {
+    if (msg.str().length() > 0) {
+      logger.info(msg);
+    }
+    logger.info(path_msg() + e.what());
+    return false;
+  } catch (const std::exception& e) {
+    if (msg.str().length() > 0) {
+      logger.info(msg);
+    }
+    logger.info(path_msg() + e.what());
+    throw;
+  }
+}
+
 }  // namespace internal
 
 /**
@@ -674,38 +728,6 @@ inline auto pathfinder_lbfgs_single(
     diagnostic_writer.write("grads", prev_grads);
     diagnostic_writer.end_record();
   }
-  /*
-   * Writes the constrained values of one draw. A std::domain_error (a reject
-   * in generated quantities or a failed transformed parameter check) is
-   * logged and the draw is kept, as gq_writer and mcmc_writer do. The Eigen
-   * write_array overload fills its output with NaN before it starts, so the
-   * values it did not reach stay NaN. Returns false if write_array failed.
-   */
-  auto constrain_fun
-      = [&model, &logger, &path_num](auto&& rng, auto&& unconstrained_draws,
-                                     auto&& constrained_draws) -> bool {
-    std::stringstream msg;
-    try {
-      model.write_array(rng, unconstrained_draws, constrained_draws, true, true,
-                        &msg);
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-      return true;
-    } catch (const std::domain_error& e) {
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-      logger.info(path_num + e.what());
-      return false;
-    } catch (const std::exception& e) {
-      if (msg.str().length() > 0) {
-        logger.info(msg);
-      }
-      logger.info(path_num + e.what());
-      throw;
-    }
-  };
   auto lp_fun = [&model](auto&& u, auto&& streamer) {
     return model.template log_prob<false, true>(u, &streamer);
   };
@@ -933,8 +955,9 @@ inline auto pathfinder_lbfgs_single(
     auto write_row = [&](const auto& lp_row, const auto& unconstrained_draw) {
       constrained_draws_vec.head(2) = lp_row;
       unconstrained_col = unconstrained_draw;
-      if (!constrain_fun(rng, unconstrained_col,
-                         approx_samples_constrained_col)) {
+      if (!internal::write_constrained_draw(model, rng, unconstrained_col,
+                                            approx_samples_constrained_col,
+                                            stride_id, logger)) {
         ++num_failed_draws;
       }
       constrained_draws_vec.tail(num_unconstrained_params)
