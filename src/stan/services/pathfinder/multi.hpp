@@ -290,10 +290,12 @@ inline int pathfinder_lbfgs_multi(
                 random_seed, stride_id + static_cast<std::size_t>(path_num));
             for (Eigen::Index j = 0; j < num_samples; ++j) {
               unconstrained_col = new_draws.col(j);
+              const auto path_msg = [path_id = stride_id + path_num]() {
+                return "Path [" + std::to_string(path_id) + "] :";
+              };
               if (!internal::write_constrained_draw(
-                      model, local_rng, unconstrained_col,
-                      approx_samples_constrained_col, stride_id + path_num,
-                      logger)) {
+                      model, local_rng, path_msg, unconstrained_col,
+                      approx_samples_constrained_col, logger)) {
                 ++num_failed_draws;
               }
               sample_row.head(2) = lp_draws.row(j).matrix();
@@ -344,10 +346,13 @@ inline int pathfinder_lbfgs_multi(
             auto& lp_draws = elbo_est.lp_mat;
             auto& new_draws = elbo_est.repeat_draws;
             unconstrained_col = new_draws.col(path_sample_idx);
+            const auto path_msg
+                = [path_id = stride_id + elbo_estimates[path_num].first]() {
+                    return "Path [" + std::to_string(path_id) + "] :";
+                  };
             if (!internal::write_constrained_draw(
-                    model, rng_local, unconstrained_col,
-                    approx_samples_constrained_col,
-                    stride_id + elbo_estimates[path_num].first, logger)) {
+                    model, rng_local, path_msg, unconstrained_col,
+                    approx_samples_constrained_col, logger)) {
               ++num_failed_draws;
             }
             sample_row.head(2) = lp_draws.row(path_sample_idx).matrix();

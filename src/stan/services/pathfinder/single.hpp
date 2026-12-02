@@ -561,25 +561,25 @@ inline void write_times(ParamWriter&& parameter_writer,
  *
  * @tparam Model Type of model
  * @tparam RNG Type of random number generator
+ * @tparam MsgFunc Type of a functor with no arguments that returns a
+ * `std::string`
  * @param model The model
  * @param[in,out] rng Random number generator used by generated quantities
+ * @param msg_f Functor that returns the prefix for log messages, such as
+ * the path number
  * @param unconstrained_draw The draw on the unconstrained scale
  * @param[out] constrained_draw The parameters, transformed parameters, and
  * generated quantities of the draw
- * @param path_id The path number, used in log messages
  * @param[in,out] logger Logger for messages
  * @return `true` if `write_array` succeeded, `false` if it threw a
  * `std::domain_error`
  */
-template <typename Model, typename RNG>
-inline bool write_constrained_draw(Model& model, RNG& rng,
+template <typename Model, typename RNG, typename MsgFunc>
+inline bool write_constrained_draw(Model& model, RNG& rng, MsgFunc&& msg_f,
                                    Eigen::VectorXd& unconstrained_draw,
                                    Eigen::VectorXd& constrained_draw,
-                                   std::size_t path_id,
                                    callbacks::logger& logger) {
   std::stringstream msg;
-  const auto path_msg
-      = [path_id]() { return "Path [" + std::to_string(path_id) + "] :"; };
   try {
     model.write_array(rng, unconstrained_draw, constrained_draw, true, true,
                       &msg);
@@ -591,13 +591,13 @@ inline bool write_constrained_draw(Model& model, RNG& rng,
     if (msg.str().length() > 0) {
       logger.info(msg);
     }
-    logger.info(path_msg() + e.what());
+    logger.info(msg_f() + e.what());
     return false;
   } catch (const std::exception& e) {
     if (msg.str().length() > 0) {
       logger.info(msg);
     }
-    logger.info(path_msg() + e.what());
+    logger.info(msg_f() + e.what());
     throw;
   }
 }
@@ -952,12 +952,15 @@ inline auto pathfinder_lbfgs_single(
     Eigen::VectorXd unconstrained_col;
     Eigen::VectorXd approx_samples_constrained_col;
     std::size_t num_failed_draws = 0;
+    const auto path_msg = [path_id = stride_id]() {
+      return "Path [" + std::to_string(path_id) + "] :";
+    };
     auto write_row = [&](const auto& lp_row, const auto& unconstrained_draw) {
       constrained_draws_vec.head(2) = lp_row;
       unconstrained_col = unconstrained_draw;
-      if (!internal::write_constrained_draw(model, rng, unconstrained_col,
-                                            approx_samples_constrained_col,
-                                            stride_id, logger)) {
+      if (!internal::write_constrained_draw(
+              model, rng, path_msg, unconstrained_col,
+              approx_samples_constrained_col, logger)) {
         ++num_failed_draws;
       }
       constrained_draws_vec.tail(num_unconstrained_params)
