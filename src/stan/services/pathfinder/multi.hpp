@@ -246,7 +246,6 @@ inline int pathfinder_lbfgs_multi(
    */
   std::sort(psis_draw_idxs.data(),
             psis_draw_idxs.data() + psis_draw_idxs.size());
-  const auto uc_param_size = param_names.size() - 3;
   std::vector<std::pair<Eigen::Index, Eigen::Index>> single_path_psis_idxs(
       num_successful_paths, {0, 0});
   Eigen::Index prev_path_num = -1;
@@ -263,83 +262,12 @@ inline int pathfinder_lbfgs_multi(
   std::atomic<std::size_t> num_failed_draws{0};
   // PSIS rows that were not written because their draw failed
   std::atomic<Eigen::Index> num_missing_rows{0};
-  std::atomic<Eigen::Index> num_written_rows{0};
-  /**
-   * Replace the PSIS rows that were not written by drawing new indices from
-   * the same PSIS weights, with at most max_replacement_attempts tries for
-   * each row. This runs after the parallel loop because rand_psis_idx is not
-   * thread safe.
-   */
-  auto replace_missing_rows = [&](auto& safe_write) {
-    Eigen::VectorXd unconstrained_col;
-    Eigen::VectorXd approx_samples_constrained_col;
-    Eigen::Matrix<double, 1, Eigen::Dynamic> sample_row(param_names.size());
-    const Eigen::Index num_missing = num_missing_rows.load();
-    for (Eigen::Index row = 0; row < num_missing; ++row) {
-      for (int attempt = 0; attempt < internal::max_replacement_attempts;
-           ++attempt) {
-        const Eigen::Index draw_idx = rand_psis_idx();
-        const Eigen::Index path_idx = draw_idx / num_draws;
-        const Eigen::Index path_sample_idx = draw_idx % num_draws;
-        auto& elbo_est = elbo_estimates[path_idx].second;
-        const auto path_id = stride_id + elbo_estimates[path_idx].first;
-        const auto path_msg = [path_id]() {
-          return "Path [" + std::to_string(path_id) + "] :";
-        };
-        unconstrained_col = elbo_est.repeat_draws.col(path_sample_idx);
-        if (internal::write_constrained_draw(
-                model, rng, path_msg, unconstrained_col,
-                approx_samples_constrained_col, logger)) {
-          sample_row.head(2) = elbo_est.lp_mat.row(path_sample_idx).matrix();
-          sample_row(2) = path_id;
-          sample_row.tail(uc_param_size) = approx_samples_constrained_col;
-          safe_write(sample_row);
-          ++num_written_rows;
-          break;
-        }
-        ++num_failed_draws;
-      }
-    }
-  };
-  // Logs how many draws failed. Returns false if no PSIS row was written.
-  auto check_written_rows = [&]() {
-    const Eigen::Index num_written = num_written_rows.load();
-    if (unlikely(num_written == 0)) {
-      logger.error(
-          "All PSIS draws failed in generated quantities or transformed "
-          "parameters, including "
-          + std::to_string(internal::max_replacement_attempts)
-          + " replacement attempts for each draw. Pathfinder cannot produce "
-            "any draws.");
-      return false;
-    }
-    if (unlikely(num_written < num_multi_draws)) {
-      logger.warn("Only " + std::to_string(num_written) + " of "
-                  + std::to_string(num_multi_draws)
-                  + " PSIS draws were written. Generated quantities or "
-                    "transformed parameters failed for "
-                  + std::to_string(num_failed_draws.load())
-                  + " of the draws, and some PSIS draws could not be replaced "
-                    "after "
-                  + std::to_string(internal::max_replacement_attempts)
-                  + " attempts.");
-    } else if (unlikely(num_failed_draws.load() > 0)) {
-      logger.warn(
-          "Generated quantities or transformed parameters failed for "
-          + std::to_string(num_failed_draws.load())
-          + " of the draws. They were left out of the output, and the PSIS "
-            "draws among them were replaced with new PSIS draws.");
-    }
-    return true;
-  };
+  stan::callbacks::concurrent_writer safe_write{parameter_writer};
   // If one is null, then all are null
   if (unlikely(single_path_parameter_writer[0].is_valid())) {
-    stan::callbacks::concurrent_writer safe_write{parameter_writer};
     tbb::parallel_for(
         tbb::blocked_range<Eigen::Index>(0, num_successful_paths),
         [&](const tbb::blocked_range<Eigen::Index>& r) {
-          Eigen::VectorXd unconstrained_col;
-          Eigen::VectorXd approx_samples_constrained_col;
           Eigen::Matrix<double, 1, Eigen::Dynamic> sample_row(
               param_names.size());
           for (Eigen::Index i = r.begin(); i < r.end(); ++i) {
@@ -353,20 +281,17 @@ inline int pathfinder_lbfgs_multi(
             const Eigen::Index num_samples = new_draws.cols();
             stan::rng_t local_rng = util::create_rng(
                 random_seed, stride_id + static_cast<std::size_t>(path_num));
+            const auto path_id = stride_id + path_num;
+            const auto path_msg = [path_id]() {
+              return "Path [" + std::to_string(path_id) + "] :";
+            };
             for (Eigen::Index j = 0; j < num_samples; ++j) {
-              unconstrained_col = new_draws.col(j);
-              const auto path_msg = [path_id = stride_id + path_num]() {
-                return "Path [" + std::to_string(path_id) + "] :";
-              };
               // A failed draw is left out of the single path output, and its
               // PSIS rows are replaced after the parallel loop.
-              const bool draw_ok = internal::write_constrained_draw(
-                  model, local_rng, path_msg, unconstrained_col,
-                  approx_samples_constrained_col, logger);
+              const bool draw_ok = internal::fill_sample_row(
+                  model, local_rng, path_msg, lp_draws.row(j), path_id,
+                  new_draws.col(j), sample_row, logger);
               if (draw_ok) {
-                sample_row.head(2) = lp_draws.row(j).matrix();
-                sample_row(2) = stride_id + path_num;
-                sample_row.tail(uc_param_size) = approx_samples_constrained_col;
                 single_writer(sample_row);
               } else {
                 ++num_failed_draws;
@@ -380,7 +305,6 @@ inline int pathfinder_lbfgs_multi(
                      == psis_draw_idxs.coeff(psis_writer_position)) {
                 if (draw_ok) {
                   safe_write(sample_row);
-                  ++num_written_rows;
                 } else {
                   ++num_missing_rows;
                 }
@@ -391,78 +315,112 @@ inline int pathfinder_lbfgs_multi(
             write_times<false, false>(single_writer, pathfinders_delta_time, 0);
           }
         });
-    replace_missing_rows(safe_write);
-    safe_write.wait();
-    if (unlikely(!check_written_rows())) {
-      return error_codes::SOFTWARE;
-    }
-    double psis_delta_time = stan::services::util::duration_diff(
-        start_psis_time, std::chrono::steady_clock::now());
-    write_times<true, true>(parameter_writer, pathfinders_delta_time,
-                            psis_delta_time);
-    return error_codes::OK;
-  }
-  stan::callbacks::concurrent_writer safe_write{parameter_writer};
-  tbb::parallel_for(
-      tbb::blocked_range<Eigen::Index>(0, num_successful_paths),
-      [&](const tbb::blocked_range<Eigen::Index>& r) {
-        Eigen::VectorXd unconstrained_col;
-        Eigen::VectorXd approx_samples_constrained_col;
-        Eigen::Matrix<double, 1, Eigen::Dynamic> sample_row(param_names.size());
-        for (Eigen::Index i = r.begin(); i < r.end(); ++i) {
-          stan::rng_t rng_local = util::create_rng(
-              random_seed,
-              stride_id + static_cast<std::size_t>(elbo_estimates[i].first));
-          for (Eigen::Index j = single_path_psis_idxs[i].first;
-               j < single_path_psis_idxs[i].second; ++j) {
-            const Eigen::Index draw_idx = psis_draw_idxs.coeff(j);
-            double draw_val = static_cast<double>(draw_idx);
-            int path_num = static_cast<int>(std::floor(draw_val / num_draws));
-            Eigen::Index path_sample_idx = draw_idx % num_draws;
-            auto& elbo_est = elbo_estimates[path_num].second;
-            auto& lp_draws = elbo_est.lp_mat;
-            auto& new_draws = elbo_est.repeat_draws;
-            unconstrained_col = new_draws.col(path_sample_idx);
-            const auto path_msg
-                = [path_id = stride_id + elbo_estimates[path_num].first]() {
-                    return "Path [" + std::to_string(path_id) + "] :";
-                  };
-            // A failed draw is not written. Its rows are replaced after the
-            // parallel loop.
-            const bool draw_ok = internal::write_constrained_draw(
-                model, rng_local, path_msg, unconstrained_col,
-                approx_samples_constrained_col, logger);
-            if (draw_ok) {
-              sample_row.head(2) = lp_draws.row(path_sample_idx).matrix();
-              sample_row(2) = stride_id + elbo_estimates[path_num].first;
-              sample_row.tail(uc_param_size) = approx_samples_constrained_col;
-              safe_write(sample_row);
-              ++num_written_rows;
-            } else {
-              ++num_failed_draws;
-              ++num_missing_rows;
-            }
-            // If we see the same draw idx more than once, just increment j and
-            // write again if there are remaining draws
-            if (j < (psis_draw_idxs.size() - 1)) {
-              while ((j + 1) < (single_path_psis_idxs[i].second)
-                     && draw_idx == psis_draw_idxs.coeff(j + 1)) {
-                if (draw_ok) {
-                  safe_write(sample_row);
-                  ++num_written_rows;
-                } else {
-                  ++num_missing_rows;
+  } else {
+    tbb::parallel_for(
+        tbb::blocked_range<Eigen::Index>(0, num_successful_paths),
+        [&](const tbb::blocked_range<Eigen::Index>& r) {
+          Eigen::Matrix<double, 1, Eigen::Dynamic> sample_row(
+              param_names.size());
+          for (Eigen::Index i = r.begin(); i < r.end(); ++i) {
+            stan::rng_t rng_local = util::create_rng(
+                random_seed,
+                stride_id + static_cast<std::size_t>(elbo_estimates[i].first));
+            for (Eigen::Index j = single_path_psis_idxs[i].first;
+                 j < single_path_psis_idxs[i].second; ++j) {
+              const Eigen::Index draw_idx = psis_draw_idxs.coeff(j);
+              double draw_val = static_cast<double>(draw_idx);
+              int path_num = static_cast<int>(std::floor(draw_val / num_draws));
+              Eigen::Index path_sample_idx = draw_idx % num_draws;
+              auto& elbo_est = elbo_estimates[path_num].second;
+              const auto path_id = stride_id + elbo_estimates[path_num].first;
+              const auto path_msg = [path_id]() {
+                return "Path [" + std::to_string(path_id) + "] :";
+              };
+              // A failed draw is not written. Its rows are replaced after the
+              // parallel loop.
+              const bool draw_ok = internal::fill_sample_row(
+                  model, rng_local, path_msg,
+                  elbo_est.lp_mat.row(path_sample_idx), path_id,
+                  elbo_est.repeat_draws.col(path_sample_idx), sample_row,
+                  logger);
+              if (draw_ok) {
+                safe_write(sample_row);
+              } else {
+                ++num_failed_draws;
+                ++num_missing_rows;
+              }
+              // If we see the same draw idx more than once, just increment j
+              // and write again if there are remaining draws
+              if (j < (psis_draw_idxs.size() - 1)) {
+                while ((j + 1) < (single_path_psis_idxs[i].second)
+                       && draw_idx == psis_draw_idxs.coeff(j + 1)) {
+                  if (draw_ok) {
+                    safe_write(sample_row);
+                  } else {
+                    ++num_missing_rows;
+                  }
+                  ++j;
                 }
-                ++j;
               }
             }
           }
-        }
-      });
-  replace_missing_rows(safe_write);
+        });
+  }
+  // Replace the PSIS rows that were not written by drawing new indices from
+  // the same PSIS weights, with at most max_replacement_attempts tries for
+  // each row. This runs after the parallel loop because rand_psis_idx is not
+  // thread safe.
+  const Eigen::Index num_missing = num_missing_rows.load();
+  Eigen::Index num_replaced = 0;
+  Eigen::Matrix<double, 1, Eigen::Dynamic> sample_row(param_names.size());
+  for (Eigen::Index row = 0; row < num_missing; ++row) {
+    for (int attempt = 0; attempt < internal::max_replacement_attempts;
+         ++attempt) {
+      const Eigen::Index draw_idx = rand_psis_idx();
+      const Eigen::Index path_idx = draw_idx / num_draws;
+      const Eigen::Index path_sample_idx = draw_idx % num_draws;
+      auto& elbo_est = elbo_estimates[path_idx].second;
+      const auto path_id = stride_id + elbo_estimates[path_idx].first;
+      const auto path_msg
+          = [path_id]() { return "Path [" + std::to_string(path_id) + "] :"; };
+      if (internal::fill_sample_row(
+              model, rng, path_msg, elbo_est.lp_mat.row(path_sample_idx),
+              path_id, elbo_est.repeat_draws.col(path_sample_idx), sample_row,
+              logger)) {
+        safe_write(sample_row);
+        ++num_replaced;
+        break;
+      }
+      ++num_failed_draws;
+    }
+  }
   safe_write.wait();
-  if (unlikely(!check_written_rows())) {
+  const Eigen::Index num_written = num_multi_draws - num_missing + num_replaced;
+  if (unlikely(num_written == 0)) {
+    logger.error(
+        "All PSIS draws failed in generated quantities or transformed "
+        "parameters, including "
+        + std::to_string(internal::max_replacement_attempts)
+        + " replacement attempts for each draw. Pathfinder cannot produce "
+          "any draws.");
     return error_codes::SOFTWARE;
+  }
+  if (unlikely(num_written < num_multi_draws)) {
+    logger.warn("Only " + std::to_string(num_written) + " of "
+                + std::to_string(num_multi_draws)
+                + " PSIS draws were written. Generated quantities or "
+                  "transformed parameters failed for "
+                + std::to_string(num_failed_draws.load())
+                + " of the draws, and some PSIS draws could not be replaced "
+                  "after "
+                + std::to_string(internal::max_replacement_attempts)
+                + " attempts.");
+  } else if (unlikely(num_failed_draws.load() > 0)) {
+    logger.warn(
+        "Generated quantities or transformed parameters failed for "
+        + std::to_string(num_failed_draws.load())
+        + " of the draws. They were left out of the output, and the PSIS "
+          "draws among them were replaced with new PSIS draws.");
   }
   double psis_delta_time = stan::services::util::duration_diff(
       start_psis_time, std::chrono::steady_clock::now());
