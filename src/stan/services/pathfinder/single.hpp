@@ -674,34 +674,6 @@ inline auto pathfinder_lbfgs_single(
     diagnostic_writer.write("grads", prev_grads);
     diagnostic_writer.end_record();
   }
-  auto constrain_fun
-      = [&model, &logger, &path_num](auto&& rng, auto&& unconstrained_draws,
-                                     auto&& constrained_draws) {
-          std::stringstream msg;
-          try {
-            model.write_array(rng, unconstrained_draws, constrained_draws, true,
-                              true, &msg);
-          } catch (const std::domain_error& e) {
-            // Same as MCMC: log the error and keep the row. write_array fills
-            // its output with NaN before running, so values it did not compute
-            // are NaN.
-            if (msg.str().length() > 0) {
-              logger.info(msg);
-            }
-            logger.info(path_num + e.what());
-            return constrained_draws;
-          } catch (const std::exception& e) {
-            if (msg.str().length() > 0) {
-              logger.info(msg);
-            }
-            logger.info(path_num + e.what());
-            throw;
-          }
-          if (msg.str().length() > 0) {
-            logger.info(msg);
-          }
-          return constrained_draws;
-        };
   auto lp_fun = [&model](auto&& u, auto&& streamer) {
     return model.template log_prob<false, true>(u, &streamer);
   };
@@ -931,10 +903,31 @@ inline auto pathfinder_lbfgs_single(
     for (Eigen::Index i = 0; i < new_draws.cols(); ++i) {
       constrained_draws_vec.head(2) = lp_draws.row(i);
       unconstrained_col = new_draws.col(i);
+      std::stringstream msg;
+      try {
+        model.write_array(rng, unconstrained_col,
+                          approx_samples_constrained_col, true, true, &msg);
+      } catch (const std::domain_error& e) {
+        // Same as MCMC: log the error and keep the row. write_array fills
+        // its output with NaN before running, so values it did not compute
+        // are NaN.
+        if (msg.str().length() > 0) {
+          logger.info(path_num + msg.str());
+          msg.str("");
+        }
+        logger.info(path_num + e.what());
+      } catch (const std::exception& e) {
+        if (msg.str().length() > 0) {
+          logger.info(path_num + msg.str());
+        }
+        logger.info(path_num + e.what());
+        throw;
+      }
+      if (msg.str().length() > 0) {
+        logger.info(path_num + msg.str());
+      }
       constrained_draws_vec.tail(num_unconstrained_params)
-          = constrain_fun(rng, unconstrained_col,
-                          approx_samples_constrained_col)
-                .matrix();
+          = approx_samples_constrained_col.transpose();
       parameter_writer(constrained_draws_vec);
     }
     const double pathfinder_delta_time = stan::services::util::duration_diff(
