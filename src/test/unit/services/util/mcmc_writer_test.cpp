@@ -129,6 +129,9 @@ class throwing_model : public stan::model::model_base_crtp<throwing_model> {
 
   }  // unconstrained_param_names()
 
+  std::string get_constrained_sizedtypes() const override { return "[]"; }
+  std::string get_unconstrained_sizedtypes() const override { return "[]"; }
+
   void write_transformed_data_json(std::ostream* out) const { *out << "{}"; }
 
   // Begin method overload boilerplate
