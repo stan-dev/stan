@@ -16,8 +16,6 @@
 #include <tbb/parallel_for.h>
 #include <tbb/concurrent_queue.h>
 #include <tbb/task_group.h>
-#include <sstream>
-#include <stdexcept>
 #include <string>
 #include <vector>
 #include <atomic>
@@ -550,76 +548,6 @@ inline void write_times(ParamWriter&& parameter_writer,
   parameter_writer();
 }
 
-/**
- * Maximum number of times Pathfinder tries to replace one output draw whose
- * generated quantities or transformed parameters fail.
- */
-constexpr int max_replacement_attempts = 10;
-
-/**
- * Fill one row of Pathfinder output for a draw. The row holds
- * `lp_approx__`, `lp__`, `path__`, and then the parameters, transformed
- * parameters, and generated quantities of the draw from `model.write_array`.
- *
- * A `std::domain_error` from `write_array`, from a reject in generated
- * quantities or a failed transformed parameter check, is logged and the
- * function returns `false`. The caller then drops the draw and does not write
- * it. Any other exception is logged and rethrown.
- *
- * @tparam Model Type of model
- * @tparam RNG Type of random number generator
- * @tparam MsgFunc Type of a functor with no arguments that returns a
- * `std::string`
- * @tparam LpRow Type of an Eigen row with the two log densities of the draw
- * @tparam DrawCol Type of an Eigen column with the unconstrained draw
- * @param model The model
- * @param[in,out] rng Random number generator used by generated quantities
- * @param msg_f Functor that returns the prefix for log messages, such as
- * the path number
- * @param lp_row The approximate and model log densities of the draw
- * @param path_id The path number written to the `path__` column
- * @param unconstrained_draw The draw on the unconstrained scale
- * @param[out] sample_row The output row. Only valid if the function returns
- * `true`.
- * @param[in,out] logger Logger for messages
- * @return `true` if the row was filled, `false` if `write_array` threw a
- * `std::domain_error`
- */
-template <typename Model, typename RNG, typename MsgFunc, typename LpRow,
-          typename DrawCol>
-inline bool fill_sample_row(
-    Model& model, RNG& rng, MsgFunc&& msg_f, const LpRow& lp_row,
-    double path_id, const DrawCol& unconstrained_draw,
-    Eigen::Matrix<double, 1, Eigen::Dynamic>& sample_row,
-    callbacks::logger& logger) {
-  Eigen::VectorXd unconstrained_col = unconstrained_draw;
-  Eigen::VectorXd constrained_col;
-  std::stringstream msg;
-  try {
-    model.write_array(rng, unconstrained_col, constrained_col, true, true,
-                      &msg);
-    if (msg.str().length() > 0) {
-      logger.info(msg);
-    }
-  } catch (const std::domain_error& e) {
-    if (msg.str().length() > 0) {
-      logger.info(msg);
-    }
-    logger.info(msg_f() + e.what());
-    return false;
-  } catch (const std::exception& e) {
-    if (msg.str().length() > 0) {
-      logger.info(msg);
-    }
-    logger.info(msg_f() + e.what());
-    throw;
-  }
-  sample_row.head(2) = lp_row.matrix();
-  sample_row(2) = path_id;
-  sample_row.tail(constrained_col.size()) = constrained_col.transpose();
-  return true;
-}
-
 }  // namespace internal
 
 /**
@@ -746,6 +674,11 @@ inline auto pathfinder_lbfgs_single(
     diagnostic_writer.write("grads", prev_grads);
     diagnostic_writer.end_record();
   }
+  auto constrain_fun = [&model](auto&& rng, auto&& unconstrained_draws,
+                                auto&& constrained_draws) {
+    model.write_array(rng, unconstrained_draws, constrained_draws);
+    return constrained_draws;
+  };
   auto lp_fun = [&model](auto&& u, auto&& streamer) {
     return model.template log_prob<false, true>(u, &streamer);
   };
@@ -962,92 +895,61 @@ inline auto pathfinder_lbfgs_single(
     }
     Eigen::Matrix<double, 1, Eigen::Dynamic> constrained_draws_vec(
         names.size());
+    constrained_draws_vec(2) = stride_id;
+    Eigen::Array<double, Eigen::Dynamic, 1> lp_ratio;
     auto&& elbo_draws = elbo_best.repeat_draws;
+    auto&& elbo_lp_ratio = elbo_best.lp_ratio;
     auto&& elbo_lp_mat = elbo_best.lp_mat;
-    const Eigen::Index num_elbo_draws_made = elbo_draws.cols();
-    const int remaining_draws = num_draws - num_elbo_draws_made;
-    const auto path_msg = [path_id = stride_id]() {
-      return "Path [" + std::to_string(path_id) + "] :";
-    };
-    // Draws whose generated quantities or transformed parameters failed
-    std::size_t num_failed_draws = 0;
-    Eigen::Index num_written = 0;
-    internal::elbo_est_t est_draws;
+    const int remaining_draws = num_draws - elbo_lp_ratio.rows();
+    const Eigen::Index num_unconstrained_params = names.size() - 3;
     if (likely(remaining_draws > 0)) {
-      // Make the extra draws before calculating any generated quantities.
-      // This keeps the rng call order the same as before, so seeded output
-      // does not change when no draw fails.
-      est_draws = internal::est_approx_draws<false>(
+      internal::elbo_est_t est_draws = internal::est_approx_draws<false>(
           lp_fun, rng, taylor_approx_best, remaining_draws,
           taylor_approx_best.alpha, path_num, logger, calculate_lp);
       num_evals += est_draws.fn_calls;
-    }
-    // The draws used for the ELBO are the first output rows. A failed ELBO
-    // draw is dropped. When num_draws <= num_elbo_draws, the next unused ELBO
-    // draw takes its place.
-    const Eigen::Index num_elbo_rows
-        = std::min(static_cast<Eigen::Index>(num_draws), num_elbo_draws_made);
-    for (Eigen::Index i = 0;
-         i < num_elbo_draws_made && num_written < num_elbo_rows; ++i) {
-      if (internal::fill_sample_row(model, rng, path_msg, elbo_lp_mat.row(i),
-                                    stride_id, elbo_draws.col(i),
-                                    constrained_draws_vec, logger)) {
+      auto&& new_lp_ratio = est_draws.lp_ratio;
+      auto&& lp_draws = est_draws.lp_mat;
+      auto&& new_draws = est_draws.repeat_draws;
+      lp_ratio = Eigen::Array<double, Eigen::Dynamic, 1>(elbo_lp_ratio.size()
+                                                         + new_lp_ratio.size());
+      lp_ratio.head(elbo_lp_ratio.size()) = elbo_lp_ratio.array();
+      lp_ratio.tail(new_lp_ratio.size()) = new_lp_ratio.array();
+      const auto total_size = elbo_draws.cols() + new_draws.cols();
+      Eigen::VectorXd unconstrained_col;
+      Eigen::VectorXd approx_samples_constrained_col;
+      for (Eigen::Index i = 0; i < elbo_draws.cols(); ++i) {
+        constrained_draws_vec.head(2) = elbo_lp_mat.row(i);
+        unconstrained_col = elbo_draws.col(i);
+        constrained_draws_vec.tail(num_unconstrained_params).transpose()
+            = constrain_fun(rng, unconstrained_col,
+                            approx_samples_constrained_col)
+                  .matrix();
         parameter_writer(constrained_draws_vec);
-        ++num_written;
-      } else {
-        ++num_failed_draws;
       }
-    }
-    // Only rows that succeed are written, so if every ELBO draw failed then
-    // nothing has been written yet.
-    if (unlikely(num_elbo_rows > 0 && num_written == 0)) {
-      logger.error(path_num + "All " + std::to_string(num_elbo_draws_made)
-                   + " draws used to estimate the ELBO failed in generated "
-                     "quantities or transformed parameters. Pathfinder "
-                     "cannot produce any draws.");
-      return internal::ret_pathfinder<ReturnLpSamples>(error_codes::SOFTWARE,
-                                                       internal::elbo_est_t{});
-    }
-    // Round 0 writes the extra draws. Each later round replaces the draws that
-    // failed, so each row gets at most max_replacement_attempts replacement
-    // tries.
-    for (int round = 0; round <= internal::max_replacement_attempts; ++round) {
-      if (round > 0) {
-        // Make one new draw from the approximation for each missing row
-        est_draws = internal::est_approx_draws<false>(
-            lp_fun, rng, taylor_approx_best, num_draws - num_written,
-            taylor_approx_best.alpha, path_num, logger, calculate_lp);
-        num_evals += est_draws.fn_calls;
+      for (Eigen::Index i = elbo_draws.cols(), j = 0; i < total_size;
+           ++i, ++j) {
+        constrained_draws_vec.head(2) = lp_draws.row(j);
+        unconstrained_col = new_draws.col(j);
+        constrained_draws_vec.tail(num_unconstrained_params)
+            = constrain_fun(rng, unconstrained_col,
+                            approx_samples_constrained_col)
+                  .matrix();
+        parameter_writer(constrained_draws_vec);
       }
-      for (Eigen::Index i = 0; i < est_draws.repeat_draws.cols(); ++i) {
-        if (internal::fill_sample_row(
-                model, rng, path_msg, est_draws.lp_mat.row(i), stride_id,
-                est_draws.repeat_draws.col(i), constrained_draws_vec, logger)) {
-          parameter_writer(constrained_draws_vec);
-          ++num_written;
-        } else {
-          ++num_failed_draws;
-        }
+    } else {
+      // output only first num_draws from what we computed for ELBO
+      Eigen::VectorXd approx_samples_constrained_col;
+      Eigen::VectorXd unconstrained_col;
+      for (Eigen::Index i = 0; i < num_draws; ++i) {
+        constrained_draws_vec.head(2) = elbo_lp_mat.row(i);
+        unconstrained_col = elbo_draws.col(i);
+        constrained_draws_vec.tail(num_unconstrained_params)
+            = constrain_fun(rng, unconstrained_col,
+                            approx_samples_constrained_col)
+                  .matrix();
+        parameter_writer(constrained_draws_vec);
       }
-      if (num_written >= num_draws) {
-        break;
-      }
-    }
-    if (unlikely(num_written < num_draws)) {
-      logger.warn(path_num + "Only " + std::to_string(num_written) + " of "
-                  + std::to_string(num_draws)
-                  + " draws were written. Generated quantities or transformed "
-                    "parameters failed for "
-                  + std::to_string(num_failed_draws)
-                  + " of the draws, and some could not be replaced after "
-                  + std::to_string(internal::max_replacement_attempts)
-                  + " attempts.");
-    } else if (unlikely(num_failed_draws > 0)) {
-      logger.warn(path_num
-                  + "Generated quantities or transformed parameters failed "
-                    "for "
-                  + std::to_string(num_failed_draws)
-                  + " of the draws. They were replaced with new draws.");
+      lp_ratio = std::move(elbo_best.lp_ratio.head(num_draws));
     }
     const double pathfinder_delta_time = stan::services::util::duration_diff(
         start_pathfinder_time, std::chrono::steady_clock::now());
