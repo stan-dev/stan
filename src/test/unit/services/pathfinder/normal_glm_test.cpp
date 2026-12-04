@@ -166,14 +166,8 @@ TEST_F(ServicesPathfinderGLM, single_noreturnlp) {
   for (auto&& x_i : param_vals.col(2)) {
     EXPECT_EQ(x_i, stride_id);
   }
-  for (Eigen::Index i = 0; i < num_elbo_draws; ++i) {
-    EXPECT_FALSE(std::isnan(param_vals.coeff(num_draws + i, 1)))
-        << "row: " << (num_draws + i);
-  }
-  for (Eigen::Index i = 0; i < (num_draws - num_elbo_draws); ++i) {
-    EXPECT_TRUE(std::isnan(param_vals.coeff(num_elbo_draws + i, 1)))
-        << "row: " << (num_draws + num_elbo_draws + i);
-  }
+  // calculate_lp is false, so no row has lp__
+  EXPECT_TRUE(param_vals.col(1).array().isNaN().all());
 }
 
 namespace stan::test {
@@ -450,15 +444,8 @@ TEST_F(ServicesPathfinderGLM, multi_noresample_noreturnlp) {
     EXPECT_LE(param_vals.col(2)(i), num_paths);
   }
 
-  // Parallel means we don't know order
-  bool is_all_lp = true;
-  bool is_any_lp = false;
-  for (Eigen::Index i = 0; i < num_draws * num_paths; ++i) {
-    is_all_lp &= std::isnan(param_vals.coeff(i, 1));
-    is_any_lp |= !std::isnan(param_vals.coeff(i, 1));
-  }
-  EXPECT_FALSE(is_all_lp);
-  EXPECT_TRUE(is_any_lp);
+  // calculate_lp is false, so no row has lp__
+  EXPECT_TRUE(param_vals.col(1).array().isNaN().all());
 }
 
 TEST_F(ServicesPathfinderGLM, multi_resample_noreturnlp) {
@@ -514,14 +501,8 @@ TEST_F(ServicesPathfinderGLM, multi_resample_noreturnlp) {
     EXPECT_GE(param_vals.col(2)(i), 0);
     EXPECT_LE(param_vals.col(2)(i), num_paths);
   }
-  bool is_all_lp = true;
-  bool is_any_lp = false;
-  for (Eigen::Index i = 0; i < num_draws * num_paths; ++i) {
-    is_all_lp &= std::isnan(param_vals.coeff(i, 1));
-    is_any_lp |= !std::isnan(param_vals.coeff(i, 1));
-  }
-  EXPECT_FALSE(is_all_lp);
-  EXPECT_TRUE(is_any_lp);
+  // calculate_lp is false, so no row has lp__
+  EXPECT_TRUE(param_vals.col(1).array().isNaN().all());
 }
 
 TEST_F(ServicesPathfinderGLM, multi_noresample_returnlp) {
