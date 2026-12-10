@@ -23,6 +23,8 @@ struct mock_model : public stan::model::model_base {
                        bool include_gqs) const override {}
   void get_dims(std::vector<std::vector<size_t> >& dimss, bool include_tparams,
                 bool include_gqs) const override {}
+  std::string get_constrained_sizedtypes() const override { return "[]"; }
+  std::string get_unconstrained_sizedtypes() const override { return "[]"; }
   void write_transformed_data_json(std::ostream* out) const override {
     *out << "{}";
   }
