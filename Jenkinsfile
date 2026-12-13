@@ -144,13 +144,15 @@ up the autoformatter locally.  (Check console output at ${env.BUILD_URL})
           windowsUnit: {
           node('windows') {
             stage('Windows Headers & Unit') {
-              deleteDir()
-              checkout scm
-              bat """$WINSETENV
-                  make -f lib/stan_math/make/standalone math-libs
-              """
-              withEnv(["PATH+TBB=$WORKSPACE\\lib\\stan_math\\lib\\tbb"]) {
-                runUnit(cxx: WIN_CXX, pre: WINSETENV)
+              timeout(time: 2, unit: 'HOURS') {
+                deleteDir()
+                checkout scm
+                bat """$WINSETENV
+                    make -f lib/stan_math/make/standalone math-libs
+                """
+                withEnv(["PATH+TBB=$WORKSPACE\\lib\\stan_math\\lib\\tbb"]) {
+                  runUnit(cxx: WIN_CXX, pre: WINSETENV)
+                }
               }
             }
           }
@@ -188,8 +190,10 @@ LDFLAGS_OPENCL=-L/usr/local/cuda/targets/x86_64-linux/lib
         }, windowsInt: {
           node('windows') {
             stage('Integration Windows') {
-              withEnv(["PATH+TBB=${WORKSPACE}\\cmdstan\\stan\\lib\\stan_math\\lib\\tbb"]) {
-                runIntegration(local: "O=0\nCXX=${WIN_CXX}\nPRECOMPILED_HEADERS=true\n", pre: WINSETENV)
+              timeout(time: 6, unit: 'HOURS') {
+                withEnv(["PATH+TBB=${WORKSPACE}\\cmdstan\\stan\\lib\\stan_math\\lib\\tbb"]) {
+                  runIntegration(local: "O=0\nCXX=${WIN_CXX}\nPRECOMPILED_HEADERS=true\n", pre: WINSETENV)
+                }
               }
             }
           }
