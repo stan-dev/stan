@@ -351,6 +351,16 @@ std::vector<double> initialize(Model& model, const InitContext& init, RNG& rng,
       // evaluating with autodiff variables
       log_prob = stan::model::log_prob_grad<true, Jacobian>(
           model, unconstrained, disc_vector, gradient, &log_prob_msg);
+    } catch (std::domain_error& e) {
+      if (log_prob_msg.str().length() > 0) {
+        logger.info(log_prob_msg);
+      }
+      logger.warn("Rejecting initial value:");
+      logger.warn(
+          "  Error evaluating the log probability"
+          " at the initial value.");
+      logger.warn(e.what());
+      continue;
     } catch (const std::exception& e) {
       if (log_prob_msg.str().length() > 0) {
         logger.info(log_prob_msg);
