@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <limits>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace stan {
@@ -61,7 +62,7 @@ class random_var_context : public var_context {
     model.write_array(rng, unconstrained_params_, int_params,
                       constrained_params, false, false, 0);
 
-    vals_r_ = constrained_to_vals_r(constrained_params, dims_);
+    constrained_to_vals_r(model, constrained_params);
   }
 
   /**
@@ -241,26 +242,78 @@ class random_var_context : public var_context {
   }
 
   /**
-   * Returns a vector of constrained values in the format expected
-   * out of the vals_r() function.
+   * Split write_array output into the buffers read by read_from_context.
    *
+   * @tparam Model model class
+   * @param[in] model model providing the flat names in write_array order
    * @param[in] constrained constrained parameter values
-   * @param[in] dims dimensions of each of the parameter values
-   * @return constrained values reshaped to be returned in the vals_r
-   *   function
    */
-  std::vector<std::vector<double>> constrained_to_vals_r(
-      const std::vector<double>& constrained,
-      const std::vector<std::vector<size_t>>& dims) {
-    std::vector<std::vector<double>> vals_r(dims.size());
-
-    std::vector<double>::const_iterator start = constrained.begin();
-    for (size_t i = 0; i < dims.size(); ++i) {
-      size_t size = dim_size(dims[i]);
-      vals_r[i] = std::vector<double>(start, start + size);
+  template <class Model>
+  void constrained_to_vals_r(Model& model,
+                             const std::vector<double>& constrained) {
+    vals_r_.resize(dims_.size());
+    std::unordered_map<std::string, size_t> slots;
+    auto start = constrained.begin();
+    for (size_t i = 0; i < dims_.size(); ++i) {
+      size_t size = dim_size(dims_[i]);
+      if (names_[i].find('.') == std::string::npos) {
+        vals_r_[i].assign(start, start + size);
+      } else {
+        slots.emplace(names_[i], i);
+        vals_r_[i].resize(size);
+      }
       start += size;
     }
-    return vals_r;
+    if (slots.empty()) {
+      return;
+    }
+
+    std::vector<std::string> flat_names;
+    model.constrained_param_names(flat_names, false, false);
+    std::vector<size_t> indices;
+    for (size_t n = 0; n < flat_names.size(); ++n) {
+      const auto& flat = flat_names[n];
+      if (flat.find(':') == std::string::npos) {
+        continue;
+      }
+      // x.2.3:1:2.4 belongs to x.1.2, element [2,3], payload [4].
+      // Each ':' selects a tuple slot. Indices before the last ':'
+      // select the enclosing arrays, including arrays of nested tuples.
+      size_t pos = flat.find_first_of(".:");
+      // stanc can retain the C++ escape prefix on complex flat names.
+      const size_t begin = flat.compare(0, 6, "_stan_") == 0 ? 6 : 0;
+      std::string name = flat.substr(begin, pos - begin);
+      indices.clear();
+      size_t outer_rank = 0;
+      while (pos != std::string::npos) {
+        const auto next = flat.find_first_of(".:", pos + 1);
+        const auto part = flat.substr(pos + 1, next - pos - 1);
+        if (flat[pos] == ':') {
+          name += "." + part;
+          outer_rank = indices.size();
+        } else if (part == "real" || part == "imag") {
+          indices.push_back(part == "imag");
+        } else {
+          indices.push_back(std::stoul(part) - 1);
+        }
+        pos = next;
+      }
+      // fill_slots visits enclosing arrays last index fastest. Within
+      // each element read_payload takes the first index fastest.
+      const size_t slot = slots.at(name);
+      const auto& dims = dims_[slot];
+      size_t element = 0;
+      for (size_t i = 0; i < outer_rank; ++i) {
+        element = element * dims.at(i) + indices[i];
+      }
+      size_t offset = 0;
+      size_t stride = 1;
+      for (size_t i = outer_rank; i < indices.size(); ++i) {
+        offset += indices[i] * stride;
+        stride *= dims.at(i);
+      }
+      vals_r_[slot].at(element * stride + offset) = constrained.at(n);
+    }
   }
 };
 
