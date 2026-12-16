@@ -9,6 +9,7 @@
 #include <tbb/parallel_for.h>
 #include <chrono>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace stan {
@@ -37,7 +38,8 @@ namespace util {
  * @param[in,out] logger logger for messages
  * @param[in,out] sample_writer writer for draws
  * @param[in,out] diagnostic_writer writer for diagnostic information
- * @param[in,out] metric_writer writer for adapted stepsize, metric
+ * @param[in,out] metric_writer writer for adapted stepsize, metric,
+ *    and unconstrained parameter names
  * @param[in] chain_id The id for a given chain, (optional, default == 1)
  * @param[in] num_chains The number of chains used in the program. This
  *  is used in generate transitions to print out the chain number,
@@ -87,7 +89,10 @@ void run_adaptive_sampler(Sampler& sampler, Model& model,
   sampler.disengage_adaptation();
   writer.write_adapt_finish(sampler);
   sampler.write_sampler_state(sample_writer);
-  sampler.write_sampler_state_struct(metric_writer);
+
+  std::vector<std::string> unconstrained_param_names;
+  model.unconstrained_param_names(unconstrained_param_names, false, false);
+  sampler.write_sampler_state_struct(metric_writer, unconstrained_param_names);
 
   auto start_sample = std::chrono::steady_clock::now();
   util::generate_transitions(sampler, num_samples, num_warmup,

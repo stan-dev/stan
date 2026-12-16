@@ -127,7 +127,9 @@ TEST_F(ServicesSampleHmcNutsDenseEAdaptParMatch, single_multi_match) {
     EXPECT_EQ(count_matches("stepsize", par_metrics[i]), 1);
     EXPECT_EQ(count_matches("metric_type", par_metrics[i]), 1);
     EXPECT_EQ(count_matches("inv_metric", par_metrics[i]), 1);
-    EXPECT_EQ(count_matches("[", par_metrics[i]), 3);  // list has 2 rows
+    EXPECT_EQ(count_matches("unconstrained_param_names", par_metrics[i]), 1);
+    EXPECT_EQ(count_matches(R"([ "x", "y" ])", par_metrics[i]), 1);
+    EXPECT_EQ(count_matches("[", par_metrics[i]), 4);  // names and 2-row matrix
   }
 
   std::vector<Eigen::MatrixXd> seq_res;

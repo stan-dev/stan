@@ -126,7 +126,9 @@ TEST_F(ServicesSampleHmcNutsDiagEAdaptParMatch, single_multi_match) {
     EXPECT_EQ(count_matches("stepsize", par_metrics[i]), 1);
     EXPECT_EQ(count_matches("metric_type", par_metrics[i]), 1);
     EXPECT_EQ(count_matches("inv_metric", par_metrics[i]), 1);
-    EXPECT_EQ(count_matches("[", par_metrics[i]), 1);  // single list
+    EXPECT_EQ(count_matches("unconstrained_param_names", par_metrics[i]), 1);
+    EXPECT_EQ(count_matches(R"([ "x", "y" ])", par_metrics[i]), 1);
+    EXPECT_EQ(count_matches("[", par_metrics[i]), 2);  // names and diagonal
   }
 
   std::vector<Eigen::MatrixXd> seq_res;
