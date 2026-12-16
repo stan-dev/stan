@@ -108,6 +108,64 @@ class model_base : public prob_grad {
   virtual void get_dims(std::vector<std::vector<size_t> >& dimss,
                         bool include_tparams = true,
                         bool include_gqs = true) const = 0;
+
+  /**
+   * Return a JSON string describing the sized types of the
+   * parameters, transformed parameters, and generated quantities on
+   * the constrained scale, in the order in which they were declared.
+   *
+   * <p>The string holds a JSON array with one object per variable.
+   * Each object has the keys `name`, `block` (one of `parameters`,
+   * `transformed_parameters`, or `generated_quantities`), and `type`.
+   * A type is an object whose `name` is one of `int`, `real`,
+   * `complex`, `vector`, `matrix`, `complex_vector`,
+   * `complex_matrix`, `array`, or `tuple`.  Vector types carry a
+   * `length`, matrix types carry `rows` and `cols`, arrays carry a
+   * `length` and the `element_type` of their elements, and tuples
+   * carry the list of their `element_types`.  Row vectors are
+   * described like column vectors.
+   *
+   * <p>For example, a parameter `array[2] matrix[3, 0] a` is
+   * described as
+   *
+   * <pre>
+   * {"name": "a",
+   *  "type": {"name": "array", "length": 2,
+   *           "element_type": {"name": "matrix", "rows": 3, "cols": 0}},
+   *  "block": "parameters"}
+   * </pre>
+   *
+   * <p>Sizes are those of this model instance: they are computed
+   * from the data and transformed data the model was constructed
+   * with.  Where `get_dims` reports only sizes, with one entry per
+   * tuple element, this description keeps the declared structure:
+   * it tells an `array[3] vector[2]` from a `matrix[3, 2]`, names
+   * the scalar type, and reports a tuple as one nested entry.
+   *
+   * @return JSON array of the constrained sized types of the
+   * variables
+   */
+  virtual std::string get_constrained_sizedtypes() const = 0;
+
+  /**
+   * Return a JSON string describing the sized types of the
+   * parameters, transformed parameters, and generated quantities, in
+   * the order in which they were declared, where the types of the
+   * parameters are those of their unconstrained representations.
+   *
+   * <p>The format is the one documented for
+   * `get_constrained_sizedtypes`.  Constrained parameter types are
+   * replaced by the vector, matrix, or array type holding their
+   * unconstrained values; for example, a simplex of size `N` is
+   * described as a vector of length `N - 1`.  Transformed parameters
+   * and generated quantities are described as in
+   * `get_constrained_sizedtypes`.
+   *
+   * @return JSON array of the unconstrained sized types of the
+   * variables
+   */
+  virtual std::string get_unconstrained_sizedtypes() const = 0;
+
   /**
    *  Set the specified sequence to the indexed, scalar, constrained
    *  parameter names.  Each variable is output with a
