@@ -130,7 +130,9 @@ TEST_F(ServicesSampleHmcNutsUnitEAdaptPar, parameter_checks) {
     EXPECT_EQ(count_matches("stepsize", metric), 1);
     EXPECT_EQ(count_matches("metric_type", metric), 1);
     EXPECT_EQ(count_matches("inv_metric", metric), 1);
-    EXPECT_EQ(count_matches("[", metric), 1);         // single list
+    EXPECT_EQ(count_matches("unconstrained_param_names", metric), 1);
+    EXPECT_EQ(count_matches(R"([ "x", "y" ])", metric), 1);
+    EXPECT_EQ(count_matches("[", metric), 2);         // names and diagonal
     EXPECT_EQ(count_matches("[ 1, 1 ]", metric), 1);  // unit diagonal
 
     // Expectations of parameter parameter names.
