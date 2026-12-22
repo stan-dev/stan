@@ -77,10 +77,10 @@ class ServicesPathfinderGQReject : public testing::Test {
 
   std::stringstream init_ss, diagnostic_ss, model_ss;
   stan::callbacks::stream_writer init;
-  stan::test::in_memory_writer parameter;
+  stan::test::mock_writer parameter;
   stan::callbacks::json_writer<std::stringstream, stan::test::deleter_noop>
       diagnostics;
-  stan::test::test_logger<std::stringstream> logger;
+  stan::test::mock_logger<std::stringstream> logger;
 
   // About 16% of draws from a standard normal are above 1
   static constexpr double threshold = 1.0;

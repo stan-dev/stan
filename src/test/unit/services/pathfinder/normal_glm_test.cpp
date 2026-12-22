@@ -47,7 +47,7 @@ class ServicesPathfinderGLM : public testing::Test {
 
   std::stringstream init_ss, diagnostic_ss, model_ss;
   stan::callbacks::stream_writer init;
-  stan::test::in_memory_writer parameter;
+  stan::test::mock_writer parameter;
   stan::callbacks::json_writer<std::stringstream, stan::test::deleter_noop>
       diagnostics;
   stan::json::json_data context;
@@ -84,7 +84,7 @@ TEST_F(ServicesPathfinderGLM, single) {
   stan::test::mock_callback callback;
   stan::io::array_var_context init_context = init_init_context();
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
 
   std::vector<std::tuple<Eigen::VectorXd, Eigen::VectorXd>> input_iters;
 
@@ -150,7 +150,7 @@ TEST_F(ServicesPathfinderGLM, single_noreturnlp) {
   stan::test::mock_callback callback;
   stan::io::array_var_context init_context = init_init_context();
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
 
   std::vector<std::tuple<Eigen::VectorXd, Eigen::VectorXd>> input_iters;
 
@@ -202,7 +202,7 @@ TEST_F(ServicesPathfinderGLM, multi_null_unique) {
   constexpr int resample = true;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::unique_stream_writer<std::ofstream>>
       single_path_parameter_writer;
   stan::test::init_null_writers(single_path_parameter_writer, num_paths);
@@ -282,7 +282,7 @@ TEST_F(ServicesPathfinderGLM, multi) {
   constexpr int resample = true;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);
@@ -361,7 +361,7 @@ TEST_F(ServicesPathfinderGLM, multi_noresample) {
   constexpr bool resample = false;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);
@@ -414,7 +414,7 @@ TEST_F(ServicesPathfinderGLM, multi_noresample_noreturnlp) {
   constexpr bool resample = false;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);
@@ -472,7 +472,7 @@ TEST_F(ServicesPathfinderGLM, multi_resample_noreturnlp) {
   constexpr bool resample = true;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);
@@ -528,7 +528,7 @@ TEST_F(ServicesPathfinderGLM, multi_noresample_returnlp) {
   constexpr bool resample = false;
 
   std::unique_ptr<std::stringstream> string_ostream(new std::stringstream{});
-  stan::test::test_logger logger(std::move(string_ostream));
+  stan::test::mock_logger logger(std::move(string_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);

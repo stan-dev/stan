@@ -61,7 +61,7 @@ class ServicesPathfinderEightSchools : public testing::Test {
 
   std::stringstream init_ss, diagnostic_ss, model_ss;
   stan::callbacks::stream_writer init;
-  stan::test::in_memory_writer parameter;
+  stan::test::mock_writer parameter;
   stan::callbacks::json_writer<std::stringstream, stan::test::deleter_noop>
       diagnostics;
   stan::io::array_var_context context;
@@ -99,7 +99,7 @@ TEST_F(ServicesPathfinderEightSchools, multi) {
   constexpr bool calculate_lp = true;
   constexpr bool resample = true;
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   std::vector<stan::callbacks::writer> single_path_parameter_writer(num_paths);
   std::vector<stan::callbacks::json_writer<std::stringstream>>
       single_path_diagnostic_writer(num_paths);
@@ -158,7 +158,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_psis_only_output) {
   constexpr bool calculate_lp = true;
   constexpr bool resample = true;
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   using stream_writer = stan::callbacks::unique_stream_writer<std::ofstream>;
   using string_writer
       = stan::callbacks::unique_stream_writer<std::stringstream>;
@@ -194,7 +194,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_psis_only_output) {
           std::make_unique<decltype(init_init_context())>(init_init_context()));
     }
     std::unique_ptr<std::ostream> empty_ostream{nullptr};
-    stan::test::test_logger logger(std::move(empty_ostream));
+    stan::test::mock_logger logger(std::move(empty_ostream));
     std::vector<std::stringstream> init_streams{num_paths};
     std::vector<stan::callbacks::stream_writer> init_writers{
         init_streams.begin(), init_streams.end()};
@@ -248,7 +248,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_and_single_psis_output) {
   constexpr bool calculate_lp = true;
   constexpr bool resample = true;
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   using unique_string_writer
       = stan::callbacks::unique_stream_writer<std::stringstream>;
   std::vector<unique_string_writer> single_path_parameter_writer;
@@ -310,7 +310,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_nopsis_only_output) {
   constexpr bool calculate_lp = false;
   constexpr bool resample = false;
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   using stream_writer = stan::callbacks::unique_stream_writer<std::ofstream>;
   using string_writer
       = stan::callbacks::unique_stream_writer<std::stringstream>;
@@ -349,7 +349,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_and_single_nopsis_output) {
   constexpr bool calculate_lp = false;
   constexpr bool resample = false;
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   using unique_string_writer
       = stan::callbacks::unique_stream_writer<std::stringstream>;
   std::vector<unique_string_writer> single_path_parameter_writer;
@@ -406,7 +406,7 @@ TEST_F(ServicesPathfinderEightSchools, multi_and_single_nopsis_output) {
 
 TEST_F(ServicesPathfinderEightSchools, single_output) {
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   stan::test::mock_callback callback;
   using unique_string_writer
       = stan::callbacks::unique_stream_writer<std::stringstream>;
@@ -433,7 +433,7 @@ TEST_F(ServicesPathfinderEightSchools, single_output) {
 
 TEST_F(ServicesPathfinderEightSchools, single) {
   std::unique_ptr<std::ostream> empty_ostream(nullptr);
-  stan::test::test_logger logger(std::move(empty_ostream));
+  stan::test::mock_logger logger(std::move(empty_ostream));
   stan::test::mock_callback callback;
   int return_code = stan::services::pathfinder::pathfinder_lbfgs_single(
       model, context, seed, stride_id, init_radius, history_size, init_alpha,
