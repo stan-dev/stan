@@ -1,5 +1,5 @@
 #include <stan/services/pathfinder/psis.hpp>
-#include <test/unit/services/pathfinder/util.hpp>
+#include <test/unit/services/util.hpp>
 #include <gtest/gtest.h>
 
 // Locally tests can use threads but for jenkins we should just use 1 thread
@@ -155,7 +155,7 @@ TEST(ServicesPSIS, get_psis_weights) {
       0.0387167328144493, 0.392924445274868, 0.0434083032508679,
       0.0217294775126546;
   std::unique_ptr<std::stringstream> empty_ostream(new std::stringstream{});
-  stan::test::test_logger warner(std::move(empty_ostream));
+  stan::test::mock_logger warner(std::move(empty_ostream));
   auto blah = stan::services::psis::psis_weights(lrms, 20, warner);
   for (Eigen::Index i = 0; i < answer.size(); ++i) {
     EXPECT_FLOAT_EQ(blah(i), answer(i));
@@ -223,7 +223,7 @@ TEST(ServicesPSIS, psis_weights_tied_cutoff) {
     lr(i) = -0.25 * (i - 85);
   }
   std::unique_ptr<std::stringstream> log(new std::stringstream{});
-  stan::test::test_logger<std::stringstream> logger(std::move(log));
+  stan::test::mock_logger<std::stringstream> logger(std::move(log));
   auto w = stan::services::psis::psis_weights(lr, 20, logger);
   for (Eigen::Index i = 0; i < lr.size(); ++i) {
     EXPECT_FLOAT_EQ(w(i), std::exp(lr(i))) << "for weight " << i;
@@ -243,7 +243,7 @@ TEST(ServicesPSIS, psis_weights_underflow_in_tail) {
     lr(i) = -0.25 * (i - 85);
   }
   std::unique_ptr<std::stringstream> log(new std::stringstream{});
-  stan::test::test_logger<std::stringstream> logger(std::move(log));
+  stan::test::mock_logger<std::stringstream> logger(std::move(log));
   auto w = stan::services::psis::psis_weights(lr, 20, logger);
   for (Eigen::Index i = 0; i < lr.size(); ++i) {
     EXPECT_FLOAT_EQ(w(i), std::exp(lr(i))) << "for weight " << i;
